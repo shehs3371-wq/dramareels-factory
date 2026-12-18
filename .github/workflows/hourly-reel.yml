@@ -1,0 +1,47 @@
+name: Hourly AI Drama Reel Publisher
+
+on:
+  schedule:
+    # Runs once every hour (24 episodes per day automatically, even when your PC is off)
+    - cron: '0 * * * *'
+  workflow_dispatch:
+    inputs:
+      count:
+        description: 'Number of episodes to generate in this manual run'
+        required: false
+        default: '1'
+
+jobs:
+  produce-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install FFmpeg (for video rendering & ASS subtitles)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-liberation
+
+      - name: Install Node dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Produce & Publish New AI Drama Reel
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
+          CLOUDINARY_API_KEY: ${{ secrets.CLOUDINARY_API_KEY }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          EP_COUNT="${{ github.event.inputs.count || '1' }}"
+          node src/generate-daily.js --count="$EP_COUNT"
