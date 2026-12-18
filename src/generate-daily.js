@@ -1,0 +1,249 @@
+import fs from "fs";
+import path from "path";
+import {
+  cloudinary,
+  DAILY_EPISODE_COUNT,
+  DATA_DIR,
+  OUTPUT_DIR,
+  TEMP_DIR,
+  resolveBinary
+} from "./config.js";
+import { loadCloudState, saveCloudStateAndCatalog } from "./firebase-store.js";
+import { generateNewSeriesConcept, generateNextEpisode } from "./gemini.js";
+import {
+  buildAssSubtitles,
+  downloadClipForScene,
+  fetchSeriesPoster,
+  getAudioDurationSec,
+  synthesizeSceneSpeech
+} from "./media.js";
+import { renderEpisodeMp4 } from "./render.js";
+
+const STATE_PATH = path.join(DATA_DIR, "state.json");
+const CATALOG_PATH = path.join(DATA_DIR, "catalog.json");
+
+function loadLocalState() {
+  if (fs.existsSync(STATE_PATH)) {
+    return JSON.parse(fs.readFileSync(STATE_PATH, "utf8"));
+  }
+  return {
+    activeSeriesId: null,
+    seriesList: []
+  };
+}
+
+function saveLocalState(state) {
+  fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 2), "utf8");
+}
+
+function buildPublicCatalog(state) {
+  return {
+    updatedAt: new Date().toISOString(),
+    totalSeries: state.seriesList.length,
+    totalEpisodes: state.seriesList.reduce((acc, s) => acc + s.episodes.length, 0),
+    series: state.seriesList.map((s) => ({
+      id: s.id,
+      title: s.title,
+      category: s.category,
+      synopsis: s.synopsis,
+      posterUrl: s.posterUrl,
+      totalEpisodes: s.totalEpisodes,
+      views: s.views || 1000,
+      episodes: s.episodes
+    }))
+  };
+}
+
+async function uploadToCloudinary(filePath, options) {
+  return cloudinary.uploader.upload(filePath, options);
+}
+
+async function syncCatalogToCloudinary(catalog) {
+  fs.writeFileSync(CATALOG_PATH, JSON.stringify(catalog, null, 2), "utf8");
+  const uploaded = await uploadToCloudinary(CATALOG_PATH, {
+    resource_type: "raw",
+    public_id: "dramareels/catalog.json",
+    overwrite: true,
+    invalidate: true
+  });
+  return uploaded.secure_url;
+}
+
+async function ensureActiveSeries(state) {
+  let active = state.seriesList.find((s) => s.id === state.activeSeriesId);
+  if (active && active.episodes.length < active.totalEpisodes) {
+    return active;
+  }
+
+  console.log("✨ Generating a brand new English Short Drama series via Gemini...");
+  const existingTitles = state.seriesList.map((s) => s.title);
+  const concept = await generateNewSeriesConcept(existingTitles);
+
+  const seriesNum = state.seriesList.length + 1;
+  const seriesId = `series_${String(seriesNum).padStart(3, "0")}`;
+
+  let posterUrl = "";
+  const localPoster = path.join(TEMP_DIR, `${seriesId}_poster.jpg`);
+  const fetched = await fetchSeriesPoster(concept.posterQuery || concept.title, localPoster);
+  if (fetched && fs.existsSync(fetched)) {
+    const upPoster = await uploadToCloudinary(fetched, {
+      resource_type: "image",
+      public_id: `dramareels/posters/${seriesId}`,
+      overwrite: true
+    });
+    posterUrl = upPoster.secure_url;
+    try { fs.unlinkSync(fetched); } catch {}
+  }
+
+  active = {
+    id: seriesId,
+    title: concept.title,
+    category: concept.category || "Drama",
+    synopsis: concept.synopsis,
+    posterUrl,
+    totalEpisodes: Math.min(20, Math.max(10, concept.totalEpisodes || 15)),
+    characters: concept.characters || [],
+    storyArc: concept.storyArc || "",
+    lastSummary: "",
+    views: 1500 + seriesNum * 420,
+    episodes: []
+  };
+
+  state.seriesList.unshift(active);
+  state.activeSeriesId = seriesId;
+  saveLocalState(state);
+  console.log(`🎬 New Series Created: "${active.title}" (${active.category}, ${active.totalEpisodes} eps)`);
+  return active;
+}
+
+async function produceSingleEpisode(state) {
+  const ffprobePath = resolveBinary("ffprobe");
+  const series = await ensureActiveSeries(state);
+  const episodeNumber = series.episodes.length + 1;
+  const epId = `ep_${series.id}_${String(episodeNumber).padStart(2, "0")}`;
+
+  console.log(`\n📝 Writing script for "${series.title}" — Episode ${episodeNumber}/${series.totalEpisodes}...`);
+  const script = await generateNextEpisode(series, episodeNumber);
+
+  const workDir = path.join(TEMP_DIR, epId);
+  fs.mkdirSync(workDir, { recursive: true });
+
+  const usedVideoIds = new Set();
+  const timelineSegments = [];
+  let cursorSec = 0;
+
+  const scenes = Array.isArray(script.scenes) ? script.scenes.slice(0, 10) : [];
+  if (scenes.length === 0) {
+    throw new Error("Gemini returned 0 scenes for episode");
+  }
+
+  for (let i = 0; i < scenes.length; i++) {
+    const scene = scenes[i];
+    console.log(`  🎙️ Scene ${i + 1}/${scenes.length} [${scene.speaker}]: "${scene.line.slice(0, 48)}..."`);
+
+    const [{ audioFilePath, words }, clipPath] = await Promise.all([
+      synthesizeSceneSpeech(scene.speaker, scene.line, workDir, i),
+      downloadClipForScene(scene.videoQuery || "dramatic city night", usedVideoIds, workDir, i)
+    ]);
+
+    const speechDur = getAudioDurationSec(ffprobePath, audioFilePath);
+    const sceneDur = speechDur + 0.18;
+
+    timelineSegments.push({
+      startSec: cursorSec,
+      durationSec: sceneDur,
+      speaker: scene.speaker,
+      text: scene.line,
+      words,
+      audioPath: audioFilePath,
+      clipPath
+    });
+    cursorSec += sceneDur;
+  }
+
+  const assPath = path.join(workDir, "captions.ass");
+  buildAssSubtitles({
+    seriesTitle: series.title,
+    episodeNumber,
+    hookBanner: script.hookBanner || series.title,
+    timelineSegments,
+    totalDurationSec: cursorSec,
+    outPath: assPath
+  });
+
+  const outMp4 = path.join(OUTPUT_DIR, `${epId}.mp4`);
+  console.log(`  🎞️ Rendering 9:16 Reels MP4 with FFmpeg (${cursorSec.toFixed(1)}s)...`);
+  renderEpisodeMp4({
+    timelineSegments,
+    assPath,
+    mood: script.mood || "suspense",
+    workDir,
+    outVideoPath: outMp4
+  });
+
+  const sizeMb = (fs.statSync(outMp4).size / (1024 * 1024)).toFixed(2);
+  console.log(`  ☁️ Uploading ${epId}.mp4 (${sizeMb} MB) to Cloudinary...`);
+  const uploadedVideo = await uploadToCloudinary(outMp4, {
+    resource_type: "video",
+    public_id: `dramareels/videos/${epId}`,
+    overwrite: true
+  });
+
+  const episodeRecord = {
+    id: epId,
+    seriesId: series.id,
+    seriesTitle: series.title,
+    category: series.category,
+    posterUrl: series.posterUrl,
+    episodeNumber,
+    title: script.episodeTitle || `Episode ${episodeNumber}`,
+    hookBanner: script.hookBanner || "",
+    durationSec: Math.round(cursorSec),
+    videoUrl: uploadedVideo.secure_url,
+    likes: 120 + Math.floor(Math.random() * 900),
+    createdAt: new Date().toISOString()
+  };
+
+  series.episodes.push(episodeRecord);
+  series.lastSummary = script.episodeSummary || series.lastSummary;
+  saveLocalState(state);
+
+  try {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  } catch {}
+
+  console.log(`  ✅ Published: "${episodeRecord.title}" -> ${episodeRecord.videoUrl}`);
+  return { series, episodeRecord, outMp4 };
+}
+
+async function main() {
+  const countArg = process.argv.find((a) => a.startsWith("--count="));
+  const targetCount = countArg ? parseInt(countArg.split("=")[1], 10) : (DAILY_EPISODE_COUNT || 1);
+
+  console.log(`🚀 DramaReels AI Factory started — Target: ${targetCount} episode(s)`);
+  const localState = loadLocalState();
+  const state = await loadCloudState(localState);
+  let produced = 0;
+
+  for (let i = 0; i < targetCount; i++) {
+    try {
+      const { series, episodeRecord } = await produceSingleEpisode(state);
+      produced++;
+
+      const catalog = buildPublicCatalog(state);
+      const savedFirestore = await saveCloudStateAndCatalog(state, catalog, series, episodeRecord);
+      const catalogUrl = await syncCatalogToCloudinary(catalog);
+
+      console.log(`  🔥 Firestore synced: ${savedFirestore ? "YES" : "NO"} | Cloudinary catalog: ${catalogUrl}`);
+    } catch (err) {
+      console.error(`❌ Error producing episode #${i + 1}:`, err?.message || err);
+    }
+  }
+
+  console.log(`\n🎉 Done! Successfully produced & published ${produced}/${targetCount} episode(s).`);
+}
+
+main().catch((err) => {
+  console.error("Fatal Factory Error:", err);
+  process.exit(1);
+});

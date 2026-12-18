@@ -1,0 +1,72 @@
+{
+  "activeSeriesId": "series_001",
+  "seriesList": [
+    {
+      "id": "series_001",
+      "title": "Checkmate, Ex-Husband",
+      "category": "Billionaire Revenge",
+      "synopsis": "After being framed for embezzlement and left for dead in the freezing rain by her callous husband, Chloe returns three years later as the untouchable trillionaire acquiring his failing empire. Armed with endless wealth and ruthless precision, she dismantles his life piece by piece while making him beg for a second chance.",
+      "posterUrl": "https://res.cloudinary.com/dq7edz5y/image/upload/v1797440889/dramareels/posters/series_001.jpg",
+      "totalEpisodes": 15,
+      "characters": [
+        {
+          "name": "Chloe Sterling",
+          "role": "female lead",
+          "voice": "female"
+        },
+        {
+          "name": "Julian Vance",
+          "role": "male lead",
+          "voice": "male"
+        }
+      ],
+      "storyArc": "Episodes 1-3 establish Chloe's brutal betrayal, loss of her child, and secret rescue by the Sterling Conglomerate. Episodes 4-7 detail Chloe's glamorous return at Julian's lavish engagement gala, where she outbids his mistress and buys Julian's debt. Episodes 8-11 escalate the warfare as Julian tries to seduce the mysterious investor to save his company, unaware she is the ex-wife he discarded. Episodes 12-14 feature the dramatic mask-off reveal, bank bankruptcy, and the exposure of the mistress's framing scheme. Episode 15 concludes with Julian begging on his knees in the pouring rain outside Chloe's penthouse as she signs his liquidation papers.",
+      "lastSummary": "Three years later, Chloe quietly acquires sixty percent of Julian's company debt right before his major engagement gala. Unaware of who bought his empire, Julian receives a cryptic gift announcing her imminent arrival.",
+      "views": 1920,
+      "episodes": [
+        {
+          "id": "ep_series_001_01",
+          "seriesId": "series_001",
+          "seriesTitle": "Checkmate, Ex-Husband",
+          "category": "Billionaire Revenge",
+          "posterUrl": "https://res.cloudinary.com/dq7edz5y/image/upload/v1797440889/dramareels/posters/series_001.jpg",
+          "episodeNumber": 1,
+          "title": "Left in the Cold",
+          "hookBanner": "DISCARDED IN THE FREEZING RAIN",
+          "durationSec": 51,
+          "videoUrl": "https://res.cloudinary.com/dq7edz5y/video/upload/v1797441810/dramareels/videos/ep_series_001_01.mp4",
+          "likes": 567,
+          "createdAt": "2026-12-16T17:23:31.350Z"
+        },
+        {
+          "id": "ep_series_001_02",
+          "seriesId": "series_001",
+          "seriesTitle": "Checkmate, Ex-Husband",
+          "category": "Billionaire Revenge",
+          "posterUrl": "https://res.cloudinary.com/dq7edz5y/image/upload/v1797440889/dramareels/posters/series_001.jpg",
+          "episodeNumber": 2,
+          "title": "A Phoenix From Ashes",
+          "hookBanner": "HER REVENGE BEGINS NOW",
+          "durationSec": 49,
+          "videoUrl": "https://res.cloudinary.com/dq7edz5y/video/upload/v1797442390/dramareels/videos/ep_series_001_02.mp4",
+          "likes": 232,
+          "createdAt": "2026-12-16T17:33:11.356Z"
+        },
+        {
+          "id": "ep_series_001_03",
+          "seriesId": "series_001",
+          "seriesTitle": "Checkmate, Ex-Husband",
+          "category": "Billionaire Revenge",
+          "posterUrl": "https://res.cloudinary.com/dq7edz5y/image/upload/v1797440889/dramareels/posters/series_001.jpg",
+          "episodeNumber": 3,
+          "title": "The Queen's Opening Move",
+          "hookBanner": "HER REVENGE BEGINS TONIGHT",
+          "durationSec": 49,
+          "videoUrl": "https://res.cloudinary.com/dq7edz5y/video/upload/v1797594157/dramareels/videos/ep_series_001_03.mp4",
+          "likes": 225,
+          "createdAt": "2026-12-18T11:42:38.670Z"
+        }
+      ]
+    }
+  ]
+}
