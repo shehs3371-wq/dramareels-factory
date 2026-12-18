@@ -1,73 +1,87 @@
 import { GEMINI_API_KEY } from "./config.js";
 
-const GENRE_ROTATION = [
-  "Billionaire Revenge",
-  "Secret Heiress",
-  "Midnight Betrayal",
-  "Contract Marriage",
-  "Dark Mystery"
-];
-
 async function callGeminiJson(prompt) {
-  const models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"];
+  const models = [
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-flash-latest"
+  ];
   let lastError = null;
 
   for (const model of models) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: "application/json",
-            temperature: 0.9
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(45000),
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              responseMimeType: "application/json",
+              temperature: 0.9
+            }
+          })
+        });
+
+        if (!res.ok) {
+          const errText = await res.text();
+          lastError = new Error(`Gemini ${model} HTTP ${res.status}: ${errText}`);
+          if ((res.status === 503 || res.status === 429) && attempt < 2) {
+            console.warn(`  ⚠️ Gemini ${model} busy (${res.status}), retrying in 4s...`);
+            await new Promise((r) => setTimeout(r, 4000));
+            continue;
           }
-        })
-      });
+          break;
+        }
 
-      if (!res.ok) {
-        const errText = await res.text();
-        lastError = new Error(`Gemini ${model} HTTP ${res.status}: ${errText}`);
-        continue;
+        const data = await res.json();
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!rawText) {
+          lastError = new Error(`Gemini ${model} returned empty content`);
+          break;
+        }
+
+        const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+        return JSON.parse(cleaned);
+      } catch (err) {
+        lastError = err;
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 3000));
+        }
       }
-
-      const data = await res.json();
-      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!rawText) {
-        lastError = new Error(`Gemini ${model} returned empty content`);
-        continue;
-      }
-
-      const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-      return JSON.parse(cleaned);
-    } catch (err) {
-      lastError = err;
     }
   }
   throw lastError || new Error("All Gemini models failed");
 }
 
-export async function generateNewSeriesConcept(existingTitles = []) {
-  const nextGenre = GENRE_ROTATION[existingTitles.length % GENRE_ROTATION.length];
-  const prompt = `You are a hit English vertical short-drama writer (like ReelShort and DramaBox).
-Invent a brand-new addictive serialized micro-drama series in English.
-Genre: ${nextGenre}
-Do NOT reuse these existing titles: ${existingTitles.join(", ") || "None"}
+export async function generateNewSeriesConcept(existingSeries = []) {
+  const existingTitles = existingSeries.map((s) => s.title).filter(Boolean);
+  const recentGenres = existingSeries.slice(0, 6).map((s) => s.category).filter(Boolean);
+
+  const prompt = `You are an imaginative, award-winning English vertical short-drama creator (like ReelShort, DramaBox, Netflix micro-series).
+Freely invent a completely ORIGINAL, unpredictable, and addictive new serialized micro-drama series in English.
+You have TOTAL creative freedom: invent ANY fresh genre or genre-blend (e.g. Psychological Thriller, Supernatural Horror, Cyberpunk Mystery, Time-Loop Suspense, Mafia Romance, Survival Action, Historical Intrigue, Legal Drama, Secret Identity, Medical Thriller, Sci-Fi Heist, Billionaire Revenge, etc.).
+Try to make this new series feel noticeably different from recent genres: ${recentGenres.join(", ") || "None yet"}.
+Do NOT reuse any of these existing titles: ${existingTitles.join(", ") || "None"}.
 
 Return ONLY valid JSON with this exact schema:
 {
-  "title": "Catchy 2-5 word series title",
-  "category": "${nextGenre}",
-  "synopsis": "2 gripping sentences describing the core conflict and betrayal/hook",
-  "posterQuery": "2-3 simple visual keywords for Pixabay photo search (e.g. glamorous woman luxury night)",
-  "totalEpisodes": 15,
+  "title": "Catchy 2-5 word original series title",
+  "category": "Short 1-3 word genre name you chose",
+  "synopsis": "2 gripping sentences describing the core conflict, twist, or mystery",
+  "posterQuery": "2-3 simple visual keywords for Pixabay photo search (e.g. neon cyber alley rain, luxury yacht midnight, foggy forest cabin)",
+  "totalEpisodes": 10,
   "characters": [
-    { "name": "Protagonist Name", "role": "female lead", "voice": "female" },
-    { "name": "Counterpart Name", "role": "male lead", "voice": "male" }
+    { "name": "Protagonist Name", "role": "lead character role", "voice": "female" },
+    { "name": "Counterpart Name", "role": "key rival or ally role", "voice": "male" }
   ],
-  "storyArc": "Short outline of the 15-episode plot twists and ending"
+  "storyArc": "Short outline of the beginning, escalating twists, and dramatic finale across all episodes"
 }`;
 
   return callGeminiJson(prompt);

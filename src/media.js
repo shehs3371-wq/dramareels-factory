@@ -54,19 +54,27 @@ function parseMetadataWords(metadataFilePath) {
 
 function synthesizeOfflineFallback(speaker, text, sceneDir) {
   const wavPath = path.join(sceneDir, "audio_offline.wav");
-  const safeText = text.replace(/"/g, "'").replace(/[\r\n]+/g, " ");
-  const gender = speaker === "female" ? "Female" : "Male";
-  const psScript = `
-    Add-Type -AssemblyName System.Speech;
-    $s = New-Object System.Speech.Synthesis.SpeechSynthesizer;
-    try { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::${gender}) } catch {};
-    $s.Rate = 0;
-    $s.SetOutputToWaveFile('${wavPath.replace(/'/g, "''")}');
-    $s.Speak('${safeText.replace(/'/g, "''")}');
-    $s.Dispose();
-  `.replace(/\s+/g, " ").trim();
+  const cleanText = text.replace(/[<>&]/g, " ").replace(/[\r\n]+/g, " ").trim();
 
-  execFileSync("powershell.exe", ["-NoProfile", "-Command", psScript], { stdio: "pipe" });
+  if (process.platform === "win32") {
+    const safeText = cleanText.replace(/"/g, "'");
+    const gender = speaker === "female" ? "Female" : "Male";
+    const psScript = `
+      Add-Type -AssemblyName System.Speech;
+      $s = New-Object System.Speech.Synthesis.SpeechSynthesizer;
+      try { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::${gender}) } catch {};
+      $s.Rate = 0;
+      $s.SetOutputToWaveFile('${wavPath.replace(/'/g, "''")}');
+      $s.Speak('${safeText.replace(/'/g, "''")}');
+      $s.Dispose();
+    `.replace(/\s+/g, " ").trim();
+    execFileSync("powershell.exe", ["-NoProfile", "-Command", psScript], { stdio: "pipe" });
+    return { audioFilePath: wavPath, words: [] };
+  }
+
+  // Linux fallback (GitHub Actions runner) using espeak-ng if available
+  const voiceFlag = speaker === "female" ? "en+f3" : "en+m3";
+  execFileSync("espeak-ng", ["-v", voiceFlag, "-s", "155", "-w", wavPath, cleanText], { stdio: "pipe" });
   return { audioFilePath: wavPath, words: [] };
 }
 
@@ -81,7 +89,7 @@ export async function synthesizeSceneSpeech(speaker, text, workDir, sceneIndex) 
     return { audioFilePath: cachedMp3, words: parseMetadataWords(cachedMeta) };
   }
 
-  for (let attempt = 1; attempt <= 4; attempt++) {
+  for (let attempt = 1; attempt <= 6; attempt++) {
     const tts = new MsEdgeTTS({ connectionTimeoutMs: 15000, synthesisTimeoutMs: 30000 });
     try {
       await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, {
@@ -93,12 +101,12 @@ export async function synthesizeSceneSpeech(speaker, text, workDir, sceneIndex) 
       return { audioFilePath, words: parseMetadataWords(metadataFilePath) };
     } catch (err) {
       try { tts.close(); } catch {}
-      console.warn(`  ⚠️ Edge TTS retry ${attempt}/4 for scene ${sceneIndex + 1}: ${err?.message || err}`);
+      console.warn(`  ⚠️ Edge TTS retry ${attempt}/6 for scene ${sceneIndex + 1}: ${err?.message || err}`);
       await new Promise((r) => setTimeout(r, 1200 * attempt));
     }
   }
 
-  console.warn(`  🔊 Using offline Windows Speech fallback for scene ${sceneIndex + 1}`);
+  console.warn(`  🔊 Using offline Speech fallback for scene ${sceneIndex + 1}`);
   return synthesizeOfflineFallback(speaker, text, sceneDir);
 }
 

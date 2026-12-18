@@ -75,9 +75,8 @@ async function ensureActiveSeries(state) {
     return active;
   }
 
-  console.log("✨ Generating a brand new English Short Drama series via Gemini...");
-  const existingTitles = state.seriesList.map((s) => s.title);
-  const concept = await generateNewSeriesConcept(existingTitles);
+  console.log("✨ Generating a brand new original English Short Drama series via Gemini...");
+  const concept = await generateNewSeriesConcept(state.seriesList);
 
   const seriesNum = state.seriesList.length + 1;
   const seriesId = `series_${String(seriesNum).padStart(3, "0")}`;
@@ -101,7 +100,7 @@ async function ensureActiveSeries(state) {
     category: concept.category || "Drama",
     synopsis: concept.synopsis,
     posterUrl,
-    totalEpisodes: Math.min(20, Math.max(10, concept.totalEpisodes || 15)),
+    totalEpisodes: Math.min(18, Math.max(8, concept.totalEpisodes || 12)),
     characters: concept.characters || [],
     storyArc: concept.storyArc || "",
     lastSummary: "",
@@ -241,6 +240,9 @@ async function main() {
   }
 
   console.log(`\n🎉 Done! Successfully produced & published ${produced}/${targetCount} episode(s).`);
+  if (produced === 0) {
+    process.exit(1);
+  }
 }
 
 main().catch((err) => {
