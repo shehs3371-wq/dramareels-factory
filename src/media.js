@@ -2,12 +2,18 @@ import fs from "fs";
 import path from "path";
 import { execFileSync } from "child_process";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
-import { PIXABAY_API_KEY } from "./config.js";
+import { GEMINI_API_KEY, PIXABAY_API_KEY, resolveBinary } from "./config.js";
 
-const VOICE_MAP = {
-  narrator: "en-US-AndrewMultilingualNeural",
-  female: "en-US-AriaNeural",
-  male: "en-US-ChristopherNeural"
+const EDGE_VOICE_CANDIDATES = {
+  narrator: ["en-US-AndrewMultilingualNeural", "en-US-GuyNeural"],
+  female: ["en-US-AriaNeural", "en-US-JennyNeural"],
+  male: ["en-US-ChristopherNeural", "en-US-EricNeural"]
+};
+
+const GEMINI_VOICE_MAP = {
+  narrator: { voice: "Charon", style: "dramatic tense cinematic storyteller" },
+  female: { voice: "Kore", style: "emotional expressive short-drama acting" },
+  male: { voice: "Orus", style: "firm intense dramatic acting" }
 };
 
 const FALLBACK_QUERIES = [
@@ -52,62 +58,134 @@ function parseMetadataWords(metadataFilePath) {
   }
 }
 
-function synthesizeOfflineFallback(speaker, text, sceneDir) {
-  const wavPath = path.join(sceneDir, "audio_offline.wav");
-  const cleanText = text.replace(/[<>&]/g, " ").replace(/[\r\n]+/g, " ").trim();
+function isValidAudioFile(ffprobePath, filePath, minBytes = 2500) {
+  if (!filePath || !fs.existsSync(filePath)) return false;
+  if (fs.statSync(filePath).size < minBytes) return false;
+  try {
+    const dur = getAudioDurationSec(ffprobePath, filePath);
+    return dur >= 0.4;
+  } catch {
+    return false;
+  }
+}
 
-  if (process.platform === "win32") {
-    const safeText = cleanText.replace(/"/g, "'");
-    const gender = speaker === "female" ? "Female" : "Male";
-    const psScript = `
-      Add-Type -AssemblyName System.Speech;
-      $s = New-Object System.Speech.Synthesis.SpeechSynthesizer;
-      try { $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::${gender}) } catch {};
-      $s.Rate = 0;
-      $s.SetOutputToWaveFile('${wavPath.replace(/'/g, "''")}');
-      $s.Speak('${safeText.replace(/'/g, "''")}');
-      $s.Dispose();
-    `.replace(/\s+/g, " ").trim();
-    execFileSync("powershell.exe", ["-NoProfile", "-Command", psScript], { stdio: "pipe" });
-    return { audioFilePath: wavPath, words: [] };
+async function synthesizeGeminiTts(speaker, text, sceneDir, sceneIndex, ffprobePath) {
+  if (!GEMINI_API_KEY) {
+    throw new Error("GEMINI_API_KEY is missing for neural TTS fallback");
+  }
+  const cleanText = text.replace(/[<>&]/g, " ").replace(/[\r\n]+/g, " ").trim();
+  const profile = GEMINI_VOICE_MAP[speaker] || GEMINI_VOICE_MAP.narrator;
+  const models = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"];
+  const wavPath = path.join(sceneDir, "audio_gemini.wav");
+  let lastErr = null;
+
+  for (const model of models) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const res = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+          method: "POST",
+          headers: {
+            "x-goog-api-key": GEMINI_API_KEY,
+            "Content-Type": "application/json"
+          },
+          signal: AbortSignal.timeout(45000),
+          body: JSON.stringify({
+            model,
+            input: [{
+              type: "user_input",
+              content: [{
+                type: "text",
+                text: cleanText,
+                annotations: [{ type: "speech_metadata", style: profile.style }]
+              }]
+            }],
+            response_format: { type: "audio" },
+            generation_config: { speech_config: [{ voice: profile.voice }] }
+          })
+        });
+
+        if (!res.ok) {
+          const errBody = await res.text();
+          lastErr = new Error(`${model} HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+          if ((res.status === 429 || res.status === 503) && attempt < 2) {
+            await new Promise((r) => setTimeout(r, 3000));
+            continue;
+          }
+          break;
+        }
+
+        const data = await res.json();
+        const outputs = data.outputs || data.steps?.flatMap((s) => s.content || []) || [];
+        const audioPart = outputs.find((p) => p?.type === "audio" && p?.data);
+        if (!audioPart?.data) {
+          lastErr = new Error(`${model} returned no audio payload`);
+          break;
+        }
+
+        const buf = Buffer.from(audioPart.data, "base64");
+        fs.writeFileSync(wavPath, buf);
+        if (!isValidAudioFile(ffprobePath, wavPath, 4000)) {
+          lastErr = new Error(`${model} produced invalid or empty audio (${buf.length} bytes)`);
+          try { fs.unlinkSync(wavPath); } catch {}
+          continue;
+        }
+
+        console.log(`  🎙️ Gemini neural TTS (${model} / ${profile.voice}) ready for scene ${sceneIndex + 1}`);
+        return { audioFilePath: wavPath, words: [] };
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+      }
+    }
   }
 
-  // Linux fallback (GitHub Actions runner) using espeak-ng if available
-  const voiceFlag = speaker === "female" ? "en+f3" : "en+m3";
-  execFileSync("espeak-ng", ["-v", voiceFlag, "-s", "155", "-w", wavPath, cleanText], { stdio: "pipe" });
-  return { audioFilePath: wavPath, words: [] };
+  throw lastErr || new Error(`Gemini TTS failed for scene ${sceneIndex + 1}`);
 }
 
 export async function synthesizeSceneSpeech(speaker, text, workDir, sceneIndex) {
-  const voiceName = VOICE_MAP[speaker] || VOICE_MAP.narrator;
+  const ffprobePath = resolveBinary("ffprobe");
+  const voiceCandidates = EDGE_VOICE_CANDIDATES[speaker] || EDGE_VOICE_CANDIDATES.narrator;
   const sceneDir = path.join(workDir, `tts_${sceneIndex}`);
   fs.mkdirSync(sceneDir, { recursive: true });
 
   const cachedMp3 = path.join(sceneDir, "audio.mp3");
   const cachedMeta = path.join(sceneDir, "metadata.json");
-  if (fs.existsSync(cachedMp3) && fs.statSync(cachedMp3).size > 2000) {
+  if (isValidAudioFile(ffprobePath, cachedMp3)) {
     return { audioFilePath: cachedMp3, words: parseMetadataWords(cachedMeta) };
   }
 
-  for (let attempt = 1; attempt <= 6; attempt++) {
+  const cachedWav = path.join(sceneDir, "audio_gemini.wav");
+  if (isValidAudioFile(ffprobePath, cachedWav, 4000)) {
+    return { audioFilePath: cachedWav, words: [] };
+  }
+
+  const cleanText = text.replace(/[<>&]/g, " ").trim();
+  const maxAttempts = 6;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const voiceName = voiceCandidates[attempt <= 4 ? 0 : (attempt - 1) % voiceCandidates.length];
     const tts = new MsEdgeTTS({ connectionTimeoutMs: 15000, synthesisTimeoutMs: 30000 });
     try {
       await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, {
         wordBoundaryEnabled: true
       });
-      const cleanText = text.replace(/[<>&]/g, " ").trim();
       const { audioFilePath, metadataFilePath } = await tts.toFile(sceneDir, cleanText);
       tts.close();
+      if (!isValidAudioFile(ffprobePath, audioFilePath)) {
+        try { fs.unlinkSync(audioFilePath); } catch {}
+        throw new Error("Edge TTS produced corrupt or too-short audio");
+      }
       return { audioFilePath, words: parseMetadataWords(metadataFilePath) };
     } catch (err) {
       try { tts.close(); } catch {}
-      console.warn(`  ⚠️ Edge TTS retry ${attempt}/6 for scene ${sceneIndex + 1}: ${err?.message || err}`);
+      console.warn(`  ⚠️ Edge TTS retry ${attempt}/${maxAttempts} (${voiceName}) for scene ${sceneIndex + 1}: ${err?.message || err}`);
       await new Promise((r) => setTimeout(r, 1200 * attempt));
     }
   }
 
-  console.warn(`  🔊 Using offline Speech fallback for scene ${sceneIndex + 1}`);
-  return synthesizeOfflineFallback(speaker, text, sceneDir);
+  console.warn(`  🔊 Switching to Gemini Neural TTS fallback for scene ${sceneIndex + 1} (no robotic espeak fallback)`);
+  return synthesizeGeminiTts(speaker, text, sceneDir, sceneIndex, ffprobePath);
 }
 
 async function queryPixabayVideos(query) {
