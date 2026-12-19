@@ -13,8 +13,10 @@ import { generateNewSeriesConcept, generateNextEpisode } from "./gemini.js";
 import {
   buildAssSubtitles,
   downloadClipForScene,
+  extractEpisodeThumbnail,
   fetchSeriesPoster,
   getAudioDurationSec,
+  gradeCinematicArtwork,
   synthesizeSceneSpeech
 } from "./media.js";
 import { renderEpisodeMp4 } from "./render.js";
@@ -47,8 +49,9 @@ function buildPublicCatalog(state) {
       category: s.category,
       synopsis: s.synopsis,
       posterUrl: s.posterUrl,
+      bannerUrl: s.bannerUrl || s.posterUrl,
       totalEpisodes: s.totalEpisodes,
-      views: s.views || 1000,
+      views: s.views || 0,
       episodes: s.episodes
     }))
   };
@@ -75,23 +78,49 @@ async function ensureActiveSeries(state) {
     return active;
   }
 
-  console.log("✨ Generating a brand new original English Short Drama series via Gemini...");
-  const concept = await generateNewSeriesConcept(state.seriesList);
+  console.log("✨ Generating a brand new English Short Drama series via Gemini...");
+  const existingTitles = state.seriesList.map((s) => s.title);
+  const concept = await generateNewSeriesConcept(existingTitles);
 
   const seriesNum = state.seriesList.length + 1;
   const seriesId = `series_${String(seriesNum).padStart(3, "0")}`;
 
   let posterUrl = "";
-  const localPoster = path.join(TEMP_DIR, `${seriesId}_poster.jpg`);
-  const fetched = await fetchSeriesPoster(concept.posterQuery || concept.title, localPoster);
+  let bannerUrl = "";
+  const rawPoster = path.join(TEMP_DIR, `${seriesId}_raw.jpg`);
+  const gradedPoster = path.join(TEMP_DIR, `${seriesId}_poster.jpg`);
+  const gradedBanner = path.join(TEMP_DIR, `${seriesId}_banner.jpg`);
+  const fetched = await fetchSeriesPoster(concept.posterQuery || concept.title, rawPoster);
   if (fetched && fs.existsSync(fetched)) {
-    const upPoster = await uploadToCloudinary(fetched, {
+    let uploadPosterPath = fetched;
+    try {
+      gradeCinematicArtwork(fetched, gradedPoster, gradedBanner);
+      uploadPosterPath = gradedPoster;
+    } catch (err) {
+      console.warn("  ⚠️ Poster grading failed, using raw image:", err?.message || err);
+    }
+
+    const upPoster = await uploadToCloudinary(uploadPosterPath, {
       resource_type: "image",
       public_id: `dramareels/posters/${seriesId}`,
       overwrite: true
     });
     posterUrl = upPoster.secure_url;
-    try { fs.unlinkSync(fetched); } catch {}
+
+    if (fs.existsSync(gradedBanner)) {
+      const upBanner = await uploadToCloudinary(gradedBanner, {
+        resource_type: "image",
+        public_id: `dramareels/banners/${seriesId}`,
+        overwrite: true
+      });
+      bannerUrl = upBanner.secure_url;
+    } else {
+      bannerUrl = posterUrl;
+    }
+
+    for (const f of [rawPoster, gradedPoster, gradedBanner]) {
+      try { fs.unlinkSync(f); } catch {}
+    }
   }
 
   active = {
@@ -100,11 +129,12 @@ async function ensureActiveSeries(state) {
     category: concept.category || "Drama",
     synopsis: concept.synopsis,
     posterUrl,
-    totalEpisodes: Math.min(18, Math.max(8, concept.totalEpisodes || 12)),
+    bannerUrl: bannerUrl || posterUrl,
+    totalEpisodes: Math.min(20, Math.max(10, concept.totalEpisodes || 15)),
     characters: concept.characters || [],
     storyArc: concept.storyArc || "",
     lastSummary: "",
-    views: 1500 + seriesNum * 420,
+    views: 0,
     episodes: []
   };
 
@@ -188,18 +218,34 @@ async function produceSingleEpisode(state) {
     overwrite: true
   });
 
+  let thumbnailUrl = series.posterUrl;
+  try {
+    const thumbPath = path.join(workDir, `${epId}_thumb.jpg`);
+    if (extractEpisodeThumbnail(outMp4, thumbPath)) {
+      const upThumb = await uploadToCloudinary(thumbPath, {
+        resource_type: "image",
+        public_id: `dramareels/thumbs/${epId}`,
+        overwrite: true
+      });
+      thumbnailUrl = upThumb.secure_url;
+    }
+  } catch (err) {
+    console.warn("  ⚠️ Thumbnail extract skipped:", err?.message || err);
+  }
+
   const episodeRecord = {
     id: epId,
     seriesId: series.id,
     seriesTitle: series.title,
     category: series.category,
     posterUrl: series.posterUrl,
+    thumbnailUrl,
     episodeNumber,
     title: script.episodeTitle || `Episode ${episodeNumber}`,
     hookBanner: script.hookBanner || "",
     durationSec: Math.round(cursorSec),
     videoUrl: uploadedVideo.secure_url,
-    likes: 120 + Math.floor(Math.random() * 900),
+    likes: 0,
     createdAt: new Date().toISOString()
   };
 

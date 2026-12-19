@@ -283,6 +283,55 @@ export async function fetchSeriesPoster(query, outPath) {
   return null;
 }
 
+export function gradeCinematicArtwork(rawImagePath, outPosterPath, outBannerPath) {
+  const ffmpeg = resolveBinary("ffmpeg");
+  // Luxury 2:3 vertical poster (800x1200) with moody dramatic grading & vignette
+  execFileSync(
+    ffmpeg,
+    [
+      "-y",
+      "-i", rawImagePath,
+      "-vf", "scale=800:1200:force_original_aspect_ratio=increase,crop=800:1200,eq=contrast=1.12:brightness=-0.03:saturation=1.08,colorbalance=rs=0.04:gs=0.01:bs=-0.03:rh=0.05:gh=0.02:bh=-0.04,vignette=PI/4",
+      "-q:v", "2",
+      outPosterPath
+    ],
+    { stdio: "pipe" }
+  );
+
+  // Luxury 16:9 hero banner (1280x720) with focal framing & cinematic vignette
+  execFileSync(
+    ffmpeg,
+    [
+      "-y",
+      "-i", rawImagePath,
+      "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720:(in_w-1280)/2:(in_h-720)/3,eq=contrast=1.12:brightness=-0.04:saturation=1.06,colorbalance=rs=0.04:gs=0.01:bs=-0.03,vignette=PI/4",
+      "-q:v", "2",
+      outBannerPath
+    ],
+    { stdio: "pipe" }
+  );
+
+  return { posterPath: outPosterPath, bannerPath: outBannerPath };
+}
+
+export function extractEpisodeThumbnail(mp4Path, outThumbPath) {
+  const ffmpeg = resolveBinary("ffmpeg");
+  execFileSync(
+    ffmpeg,
+    [
+      "-y",
+      "-ss", "3",
+      "-i", mp4Path,
+      "-vframes", "1",
+      "-vf", "scale=480:854:force_original_aspect_ratio=increase,crop=480:854",
+      "-q:v", "3",
+      outThumbPath
+    ],
+    { stdio: "pipe" }
+  );
+  return fs.existsSync(outThumbPath) ? outThumbPath : null;
+}
+
 function formatAssTime(sec) {
   const s = Math.max(0, sec);
   const h = Math.floor(s / 3600);
