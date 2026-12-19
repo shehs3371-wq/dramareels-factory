@@ -1,14 +1,10 @@
 name: Hourly AI Drama Reel Publisher
 
 on:
-  schedule:
-    # Runs every 10 min off :00 to bypass GitHub :00 queue drops;
-    # check-due.js publishes 1 episode cleanly each hour (~52+ min apart).
-    - cron: '1,11,21,31,41,51 * * * *'
   workflow_dispatch:
     inputs:
       count:
-        description: 'Number of episodes to generate in this manual run'
+        description: 'Number of episodes to generate in this run'
         required: false
         default: '1'
 
@@ -31,24 +27,15 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Check if hourly episode is due
-        id: due
-        env:
-          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
-        run: node src/check-due.js
-
       - name: Install FFmpeg (for video rendering & ASS subtitles)
-        if: github.event_name == 'workflow_dispatch' || steps.due.outputs.due == 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-liberation
 
       - name: Install Node dependencies
-        if: github.event_name == 'workflow_dispatch' || steps.due.outputs.due == 'true'
         run: npm install --no-audit --no-fund
 
       - name: Produce & Publish New AI Drama Reel
-        if: github.event_name == 'workflow_dispatch' || steps.due.outputs.due == 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
