@@ -1,5 +1,20 @@
 import { GEMINI_API_KEY } from "./config.js";
 
+const GENRE_ROTATION = [
+  "Billionaire Revenge",
+  "Forbidden Love",
+  "Midnight Betrayal",
+  "Secret Heiress",
+  "Second-Chance Romance",
+  "Contract Marriage",
+  "Family Inheritance War",
+  "Fake Husband, Real Love",
+  "Dark Mystery",
+  "Heartbreak & Redemption",
+  "Mafia Protector Romance",
+  "Double-Life Affair"
+];
+
 async function callGeminiJson(prompt) {
   const models = [
     "gemini-3.6-flash",
@@ -60,41 +75,41 @@ async function callGeminiJson(prompt) {
   throw lastError || new Error("All Gemini models failed");
 }
 
-export async function generateNewSeriesConcept(existingSeries = []) {
-  const existingTitles = existingSeries.map((s) => s.title).filter(Boolean);
-  const recentGenres = existingSeries.slice(0, 6).map((s) => s.category).filter(Boolean);
-
-  const prompt = `You are an imaginative, award-winning English vertical short-drama creator (like ReelShort, DramaBox, Netflix micro-series).
-Freely invent a completely ORIGINAL, unpredictable, and addictive new serialized micro-drama series in English.
-You have TOTAL creative freedom: invent ANY fresh genre or genre-blend (e.g. Psychological Thriller, Supernatural Horror, Cyberpunk Mystery, Time-Loop Suspense, Mafia Romance, Survival Action, Historical Intrigue, Legal Drama, Secret Identity, Medical Thriller, Sci-Fi Heist, Billionaire Revenge, etc.).
-Try to make this new series feel noticeably different from recent genres: ${recentGenres.join(", ") || "None yet"}.
-Do NOT reuse any of these existing titles: ${existingTitles.join(", ") || "None"}.
+export async function generateNewSeriesConcept(existingTitles = []) {
+  const nextGenre = GENRE_ROTATION[existingTitles.length % GENRE_ROTATION.length];
+  const prompt = `You are a hit English vertical short-drama writer (like ReelShort and DramaBox).
+Invent a brand-new addictive serialized micro-drama series in English packed with deep human emotion, love, betrayal, loyalty, heartbreak, and shocking reversals that keep viewers hooked.
+Genre: ${nextGenre}
+Do NOT reuse these existing titles: ${existingTitles.join(", ") || "None"}
 
 Return ONLY valid JSON with this exact schema:
 {
-  "title": "Catchy 2-5 word original series title",
-  "category": "Short 1-3 word genre name you chose",
-  "synopsis": "2 gripping sentences describing the core conflict, twist, or mystery",
-  "posterQuery": "2-3 simple visual keywords for Pixabay photo search (e.g. neon cyber alley rain, luxury yacht midnight, foggy forest cabin)",
-  "totalEpisodes": 10,
+  "title": "Catchy 2-5 word emotional drama title (movie-style hook)",
+  "category": "${nextGenre}",
+  "synopsis": "2 gripping sentences describing the love, betrayal, hidden truth, or revenge hook",
+  "posterQuery": "2-3 simple visual keywords for Pixabay photo search (e.g. glamorous woman luxury night)",
+  "totalEpisodes": 15,
   "characters": [
-    { "name": "Protagonist Name", "role": "lead character role", "voice": "female" },
-    { "name": "Counterpart Name", "role": "key rival or ally role", "voice": "male" }
+    { "name": "Protagonist Name", "role": "female lead", "voice": "female" },
+    { "name": "Counterpart Name", "role": "male lead", "voice": "male" }
   ],
-  "storyArc": "Short outline of the beginning, escalating twists, and dramatic finale across all episodes"
+  "storyArc": "Short outline of the 15-episode emotional arc, plot twists, and payoff ending"
 }`;
 
   return callGeminiJson(prompt);
 }
 
 export async function generateNextEpisode(series, episodeNumber) {
+  const usedTitles = (series.episodes || []).map((e) => e.title).filter(Boolean);
   const prompt = `You are writing Episode ${episodeNumber} of ${series.totalEpisodes} for the viral English vertical short-drama "${series.title}" (${series.category}).
 Series Synopsis: ${series.synopsis}
 Characters: ${JSON.stringify(series.characters)}
 Story Arc: ${series.storyArc}
 Previous Episode Summary: ${series.lastSummary || "This is Episode 1! Start right in the middle of an emotional shock/betrayal."}
+Already used episode titles (DO NOT repeat or closely copy any of these): ${usedTitles.join(" | ") || "None"}
 
 Rules:
+- Make the drama emotionally gripping (betrayal, secret love, sacrifice, pride, heartbreak, or sweet payback).
 - Total spoken length should be around 95 to 125 words (roughly 40-50 seconds).
 - Break the episode into 7 to 9 fast-paced dramatic scenes.
 - Each scene has a single speaker ("narrator", "female", or "male"), 1 punchy line (10-18 words), and a "videoQuery" (2-4 English keywords for Pixabay stock footage).
@@ -103,7 +118,7 @@ Rules:
 
 Return ONLY valid JSON:
 {
-  "episodeTitle": "Short dramatic 2-5 word episode title",
+  "episodeTitle": "Unique short dramatic 2-5 word episode title (never repeat earlier titles)",
   "hookBanner": "4-6 word uppercase hook for top banner",
   "mood": "sad" | "suspense" | "romance",
   "scenes": [
