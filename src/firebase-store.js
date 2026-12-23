@@ -94,6 +94,8 @@ export async function saveCloudStateAndCatalog(state, catalog, latestSeries = nu
         category: latestSeries.category,
         synopsis: latestSeries.synopsis,
         posterUrl: latestSeries.posterUrl,
+        bannerUrl: latestSeries.bannerUrl || latestSeries.posterUrl,
+        logoUrl: latestSeries.logoUrl || "",
         totalEpisodes: latestSeries.totalEpisodes,
         episodeCount: latestSeries.episodes.length,
         views: latestSeries.views || 1000,

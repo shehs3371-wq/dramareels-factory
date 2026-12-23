@@ -23,6 +23,7 @@ import { renderEpisodeMp4 } from "./render.js";
 
 const STATE_PATH = path.join(DATA_DIR, "state.json");
 const CATALOG_PATH = path.join(DATA_DIR, "catalog.json");
+const STORY_TITLES_PATH = path.join(DATA_DIR, "story-titles.json");
 
 function loadLocalState() {
   if (fs.existsSync(STATE_PATH)) {
@@ -30,12 +31,38 @@ function loadLocalState() {
   }
   return {
     activeSeriesId: null,
-    seriesList: []
+    seriesList: [],
+    usedTitleIds: [],
+    usedPosterIds: [],
+    usedVideoIds: []
   };
 }
 
 function saveLocalState(state) {
   fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 2), "utf8");
+}
+
+function pickNextPlannedStory(state) {
+  if (!fs.existsSync(STORY_TITLES_PATH)) return null;
+  try {
+    const bank = JSON.parse(fs.readFileSync(STORY_TITLES_PATH, "utf8"));
+    if (!Array.isArray(bank) || bank.length === 0) return null;
+    const usedIds = new Set(Array.isArray(state.usedTitleIds) ? state.usedTitleIds : []);
+    const usedTitleSet = new Set(
+      (state.seriesList || []).map((s) => String(s.title || "").trim().toLowerCase())
+    );
+    return (
+      bank.find(
+        (item) =>
+          item?.title &&
+          !usedIds.has(item.id) &&
+          !usedTitleSet.has(String(item.title).trim().toLowerCase())
+      ) || null
+    );
+  } catch (err) {
+    console.warn("  ⚠️ Could not read story-titles.json:", err?.message || err);
+    return null;
+  }
 }
 
 function buildPublicCatalog(state) {
@@ -50,6 +77,7 @@ function buildPublicCatalog(state) {
       synopsis: s.synopsis,
       posterUrl: s.posterUrl,
       bannerUrl: s.bannerUrl || s.posterUrl,
+      logoUrl: s.logoUrl || "",
       totalEpisodes: s.totalEpisodes,
       views: s.views || 0,
       episodes: s.episodes
@@ -80,24 +108,52 @@ async function ensureActiveSeries(state) {
 
   console.log("✨ Generating a brand new English Short Drama series via Gemini...");
   const existingTitles = state.seriesList.map((s) => s.title);
-  const concept = await generateNewSeriesConcept(existingTitles);
+  const plannedStory = pickNextPlannedStory(state);
+  if (plannedStory) {
+    console.log(`📚 Selected title #${plannedStory.id} from 2,100+ story bank: "${plannedStory.title}" (${plannedStory.category})`);
+  }
+  const concept = await generateNewSeriesConcept(existingTitles, plannedStory);
 
   const seriesNum = state.seriesList.length + 1;
   const seriesId = `series_${String(seriesNum).padStart(3, "0")}`;
 
+  if (!Array.isArray(state.usedPosterIds)) state.usedPosterIds = [];
+  if (!Array.isArray(state.usedTitleIds)) state.usedTitleIds = [];
+  if (plannedStory?.id && !state.usedTitleIds.includes(plannedStory.id)) {
+    state.usedTitleIds.push(plannedStory.id);
+  }
+
+  const usedPosterSet = new Set(state.usedPosterIds.map(String));
   let posterUrl = "";
   let bannerUrl = "";
+  let logoUrl = "";
   const rawPoster = path.join(TEMP_DIR, `${seriesId}_raw.jpg`);
   const gradedPoster = path.join(TEMP_DIR, `${seriesId}_poster.jpg`);
   const gradedBanner = path.join(TEMP_DIR, `${seriesId}_banner.jpg`);
-  const fetched = await fetchSeriesPoster(concept.posterQuery || concept.title, rawPoster);
-  if (fetched && fs.existsSync(fetched)) {
-    let uploadPosterPath = fetched;
+  const gradedLogo = path.join(TEMP_DIR, `${seriesId}_logo.jpg`);
+
+  const posterQuery = plannedStory?.posterQuery || concept.posterQuery || concept.title;
+  const fetched = await fetchSeriesPoster(posterQuery, rawPoster, usedPosterSet, seriesNum);
+  if (fetched?.filePath && fs.existsSync(fetched.filePath)) {
+    if (fetched.photoId && !state.usedPosterIds.includes(String(fetched.photoId))) {
+      state.usedPosterIds.push(String(fetched.photoId));
+    }
+
+    let uploadPosterPath = fetched.filePath;
     try {
-      gradeCinematicArtwork(fetched, gradedPoster, gradedBanner);
-      uploadPosterPath = gradedPoster;
+      const art = gradeCinematicArtwork({
+        rawImagePath: fetched.filePath,
+        title: concept.title,
+        category: concept.category || "Drama",
+        seriesNumber: seriesNum,
+        outPosterPath: gradedPoster,
+        outBannerPath: gradedBanner,
+        outLogoPath: gradedLogo
+      });
+      uploadPosterPath = art.posterPath;
+      console.log(`  🎨 Created branded poster + custom story logo (${art.themeName}) [Pixabay photo #${fetched.photoId}]`);
     } catch (err) {
-      console.warn("  ⚠️ Poster grading failed, using raw image:", err?.message || err);
+      console.warn("  ⚠️ Poster/logo rendering failed, using raw image:", err?.message || err);
     }
 
     const upPoster = await uploadToCloudinary(uploadPosterPath, {
@@ -118,7 +174,16 @@ async function ensureActiveSeries(state) {
       bannerUrl = posterUrl;
     }
 
-    for (const f of [rawPoster, gradedPoster, gradedBanner]) {
+    if (fs.existsSync(gradedLogo)) {
+      const upLogo = await uploadToCloudinary(gradedLogo, {
+        resource_type: "image",
+        public_id: `dramareels/logos/${seriesId}`,
+        overwrite: true
+      });
+      logoUrl = upLogo.secure_url;
+    }
+
+    for (const f of [rawPoster, gradedPoster, gradedBanner, gradedLogo]) {
       try { fs.unlinkSync(f); } catch {}
     }
   }
@@ -130,6 +195,8 @@ async function ensureActiveSeries(state) {
     synopsis: concept.synopsis,
     posterUrl,
     bannerUrl: bannerUrl || posterUrl,
+    logoUrl,
+    posterPhotoId: fetched?.photoId || "",
     totalEpisodes: Math.min(20, Math.max(10, concept.totalEpisodes || 15)),
     characters: concept.characters || [],
     storyArc: concept.storyArc || "",
@@ -157,7 +224,9 @@ async function produceSingleEpisode(state) {
   const workDir = path.join(TEMP_DIR, epId);
   fs.mkdirSync(workDir, { recursive: true });
 
-  const usedVideoIds = new Set();
+  if (!Array.isArray(state.usedVideoIds)) state.usedVideoIds = [];
+  const usedVideoIds = new Set(state.usedVideoIds.map(String));
+  const rotationSeed = state.seriesList.length * 17 + episodeNumber;
   const timelineSegments = [];
   let cursorSec = 0;
 
@@ -172,7 +241,7 @@ async function produceSingleEpisode(state) {
 
     const [{ audioFilePath, words }, clipPath] = await Promise.all([
       synthesizeSceneSpeech(scene.speaker, scene.line, workDir, i),
-      downloadClipForScene(scene.videoQuery || "dramatic city night", usedVideoIds, workDir, i)
+      downloadClipForScene(scene.videoQuery || "dramatic city night", usedVideoIds, workDir, i, rotationSeed)
     ]);
 
     const speechDur = getAudioDurationSec(ffprobePath, audioFilePath);
@@ -251,6 +320,7 @@ async function produceSingleEpisode(state) {
 
   series.episodes.push(episodeRecord);
   series.lastSummary = script.episodeSummary || series.lastSummary;
+  state.usedVideoIds = Array.from(usedVideoIds).slice(-400);
   saveLocalState(state);
 
   try {

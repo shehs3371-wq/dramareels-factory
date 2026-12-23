@@ -75,19 +75,22 @@ async function callGeminiJson(prompt) {
   throw lastError || new Error("All Gemini models failed");
 }
 
-export async function generateNewSeriesConcept(existingTitles = []) {
-  const nextGenre = GENRE_ROTATION[existingTitles.length % GENRE_ROTATION.length];
+export async function generateNewSeriesConcept(existingTitles = [], plannedSeed = null) {
+  const nextGenre = plannedSeed?.category || GENRE_ROTATION[existingTitles.length % GENRE_ROTATION.length];
+  const fixedTitleInstruction = plannedSeed?.title
+    ? `You MUST use this exact series title: "${plannedSeed.title}"\nGenre: ${nextGenre}`
+    : `Genre: ${nextGenre}\nDo NOT reuse these existing titles: ${existingTitles.join(", ") || "None"}`;
+
   const prompt = `You are a hit English vertical short-drama writer (like ReelShort and DramaBox).
-Invent a brand-new addictive serialized micro-drama series in English packed with deep human emotion, love, betrayal, loyalty, heartbreak, and shocking reversals that keep viewers hooked.
-Genre: ${nextGenre}
-Do NOT reuse these existing titles: ${existingTitles.join(", ") || "None"}
+Create a brand-new addictive serialized micro-drama series in English packed with deep human emotion, love, betrayal, loyalty, heartbreak, and shocking reversals that keep viewers hooked.
+${fixedTitleInstruction}
 
 Return ONLY valid JSON with this exact schema:
 {
-  "title": "Catchy 2-5 word emotional drama title (movie-style hook)",
+  "title": "${plannedSeed?.title ? plannedSeed.title.replace(/"/g, '\\"') : "Catchy 2-5 word emotional drama title (movie-style hook)"}",
   "category": "${nextGenre}",
   "synopsis": "2 gripping sentences describing the love, betrayal, hidden truth, or revenge hook",
-  "posterQuery": "2-3 simple visual keywords for Pixabay photo search (e.g. glamorous woman luxury night)",
+  "posterQuery": "2-4 distinct visual keywords for Pixabay photo search tailored specifically to this story (avoid generic clichés)",
   "totalEpisodes": 15,
   "characters": [
     { "name": "Protagonist Name", "role": "female lead", "voice": "female" },
@@ -96,7 +99,12 @@ Return ONLY valid JSON with this exact schema:
   "storyArc": "Short outline of the 15-episode emotional arc, plot twists, and payoff ending"
 }`;
 
-  return callGeminiJson(prompt);
+  const result = await callGeminiJson(prompt);
+  if (plannedSeed?.title) {
+    result.title = plannedSeed.title;
+    result.category = nextGenre;
+  }
+  return result;
 }
 
 export async function generateNextEpisode(series, episodeNumber) {
